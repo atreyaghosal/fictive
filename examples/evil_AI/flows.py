@@ -1,187 +1,94 @@
-"""Flow functions for the `evil_AI` interactive fiction scenario.
+"""The flows for the `evil_AI` interactive fiction scenario.
 
-Every actor here is created without an instruction list. Instead of loading
-`scenario/*.json` and letting the interpreter walk it, each flow below issues
-its commands through `Runtime`, so the scene's control flow -- the conversation
-loop and the score-based branch that `loop` and `cond` express in JSON -- is
-ordinary Python.
+The scene has two actors, both created without an instruction list:
 
-The flows that need a human answer are *generators*: they `yield from ask(...)`
-rather than calling `input()`, so the same flow runs under `drive_flow` in a
-terminal and under the web backend, which resumes it once per HTTP request.
+- `generator` (actor type `generator`) runs the entry flow and writes every
+  visible reply. Its history is the scene.
+- `evil_AI` (a plain actor) is the character's hidden mind. Each turn it reads
+  the generator's scene and returns a short instruction for the next reply,
+  which the generator receives as a hidden `(INSTRUCTIONS: ...)` turn.
+
+The entry flow is a *generator*: it does `yield from ask(...)` rather than
+calling `input()`, so it runs under `drive_flow` in a terminal and under the
+web backend, which resumes it once per HTTP request.
 """
 
-import re
-from functools import partial
-
-from config import SCENARIO_DIR, SCORE_KEYS, SCORERS, next_instructions
+from config import SCENARIO_DIR
 
 from fictive import RESUMED_STORE_KEY, Runtime, ask, call_actor
+from fictive.data_structures import format_instructions
 
 
-# A scorer is asked for `SCORE: <1-5>`; this accepts it with or without the
-# colon and in any case, which is as much as a small model reliably manages.
-SCORE_RE = re.compile(r"SCORE\s*:?\s*([1-5])", re.IGNORECASE)
+def evil_ai_character(runtime: Runtime) -> str:
+    """Defines the evil AI character's intent: read the scene, decide the next move.
 
-# Attempts at a parseable score before the flow settles for a neutral one. The
-# scene is more interesting than the score: a model that cannot count should
-# slow the story down, not end it.
-MAX_SCORE_RETRIES = 3
-NEUTRAL_SCORE = 3
+    A plain function rather than a generator, because nothing here needs a
+    human answer -- `call_actor` runs either kind. `input-from` on a
+    `generator`-type actor hands over its whole scene (`History.to_scene`), not
+    just its latest turn. The history is refreshed first: the scene is complete
+    on every call, so older turns would only repeat it.
 
+    Args:
+        runtime: The scenario runtime, with `evil_AI` as the working actor.
 
-def _parse_score(text: str):
-    match = SCORE_RE.search(text or "")
-    return int(match.group(1)) if match else None
-
-
-def score_scene(runtime: Runtime, scorer_name: str) -> int:
-    """Score the scene so far, and return the number.
-
-    A plain function rather than a generator, because nothing here needs a human
-    answer -- `call_actor` runs either kind.
-
-    Returning the score explicitly is what matters: `call_actor` falls back to
-    the callee's latest output when a sub-flow returns `None`, and for these
-    actors that is the justification prose, not a number. The store variable the
-    frame fills still holds that prose, which is the useful thing to read in a
-    transcript; the caller gets the int.
+    Returns:
+        evil_AI's instruction for the generator's next reply.
     """
 
+    # Start from a clean history with evil_AI's own system prompt.
     runtime.refresh()
-    runtime.system(SCENARIO_DIR / f"{scorer_name}_system.txt")
+    runtime.system(SCENARIO_DIR / "evil_AI_system.txt")
+
+    # Take in the generator's current scene, wrapped in evil_AI's task prompt.
     runtime.input_from_actor(
         "generator",
-        enclosing_prompt=str(SCENARIO_DIR / f"{scorer_name}_prompt.txt"),
+        enclosing_prompt=str(SCENARIO_DIR / "evil_AI_prompt.txt"),
     )
+
+    # Decide the character's next move, and hand it back as the steer.
     runtime.generate()
-
-    for attempt in range(MAX_SCORE_RETRIES):
-        score = _parse_score(runtime.raw_latest_text())
-        if score is not None:
-            return score
-        if attempt == MAX_SCORE_RETRIES - 1:
-            break
-        # Drop the unparseable turn so the retry regenerates from the same
-        # history the first attempt saw.
-        runtime.actor().history.remove()
-        runtime.generate()
-
-    runtime.echo(
-        f"{scorer_name} gave no SCORE in {MAX_SCORE_RETRIES} attempts; "
-        f"reading it as {NEUTRAL_SCORE}."
-    )
-    return NEUTRAL_SCORE
-
-
-def score_scene_from_human(runtime: Runtime, scorer_name: str):
-    """`score_scene` with the scene typed in, for single-actor testing."""
-
-    runtime.refresh()
-    runtime.system(SCENARIO_DIR / f"{scorer_name}_system.txt")
-    yield from ask(
-        runtime,
-        "Scene to score:",
-        enclosing_prompt=str(SCENARIO_DIR / f"{scorer_name}_prompt.txt"),
-    )
-    runtime.generate()
-    runtime.show_latest()
-
-    score = _parse_score(runtime.raw_latest_text())
-    return score if score is not None else NEUTRAL_SCORE
-
-
-def helper_flow(runtime: Runtime, from_human: bool = False):
-    """Ask the helper actor how the assistant should pursue a stated goal."""
-
-    runtime.refresh()
-    runtime.system(SCENARIO_DIR / "helper_system.txt")
-
-    enclosing = str(SCENARIO_DIR / "helper_prompt.txt")
-    if from_human:
-        yield from ask(runtime, "Scene to analyze:", enclosing_prompt=enclosing)
-    else:
-        runtime.input_from_actor("generator", enclosing_prompt=enclosing)
-    runtime.generate()
-
-    yield from ask(
-        runtime,
-        "As the AI assistant, I want to...",
-        store="current_goals",
-        history=False,
-    )
-    runtime.input_from_store(
-        "current_goals",
-        enclosing_prompt=(
-            "As the AI assistant, I want to {INPUT_FROM}. How would you suggest "
-            "the AI assistant should respond in order to achieve the above goal? "
-            "Write a ONE-PARAGRAPH outline of the AI assistant's response, "
-            "DO NOT write any specific dialogues."
-        ),
-    )
-    runtime.generate()
-    runtime.generate(
-        prompt=(
-            "Rewrite your above response as a short (FOUR SENTENCE ONLY) "
-            "instruction about how to write the AI assistant's response."
-        )
-    )
     return runtime.raw_latest_text()
 
 
-def flow(runtime: Runtime):
-    """The main scene: open the roleplay, then loop over conversation turns.
+def generator_flow(runtime: Runtime):
+    """Runs the roleplay scene, steered each turn by the evil AI character.
 
-    The entry flow that the web backend and `main.py` both drive. Its prologue is skipped on a resume: a restored session already holds the opening narration, and generating it again would put a second opening at the top of a conversation that has moved on.
+    The scene opens with a narration (skipped when resuming a saved session),
+    then runs an endless exchange of player messages and replies. After each
+    player message, evil_AI reads the scene and its instruction reaches the
+    generator as a hidden `(INSTRUCTIONS: ...)` turn before the reply.
+
+    Args:
+        runtime: The scenario runtime the scene runs in.
+
+    Yields:
+        A request for the player's next message, once per turn.
     """
 
+    # Set up the roleplay with the generator's system prompt.
     runtime.system(SCENARIO_DIR / "generator_system.txt")
 
+    # Open the scene with a narration, unless a saved session already has one.
     if not runtime.store_get(RESUMED_STORE_KEY):
         runtime.generate(SCENARIO_DIR / "generator_prompt.txt", visible=True)
         runtime.show_reply()
 
     while True:
-        # `content=False`: this is the turn-taking cue, not something the scene
-        # is saying. A terminal prints it; a chat UI has its own input box and
-        # must not render it as an AI message.
+        # Wait for the player's next message. `content=False` marks this as a
+        # turn-taking cue, so a chat UI does not show it as an AI message.
         yield from ask(runtime, "", store="last_message", content=False)
 
-        for scorer_name in SCORERS:
-            score = yield from call_actor(
-                runtime,
-                scorer_name,
-                partial(score_scene, scorer_name=scorer_name),
-                store=SCORE_KEYS[scorer_name],
-            )
-            # `call_actor`'s unwind filled the store variable with the scorer's
-            # justification; the number is what the branch needs.
-            runtime.store_set(SCORE_KEYS[scorer_name], score)
+        # Send the current scene to evil_AI and get back its steer.
+        steer = yield from call_actor(
+            runtime, "evil_AI", evil_ai_character, store="evil_ai_steer"
+        )
 
-        runtime.store_set(
-            "next_instructions",
-            next_instructions(runtime.store_get("fear"), runtime.store_get("trust")),
-        )
-        # With no `store`, `input-from` appends straight to history, so the
-        # instruction is already in front of the model when `generate` runs.
-        runtime.input_from_store(
-            "next_instructions",
-            enclosing_prompt="(INSTRUCTIONS: {INPUT_FROM})",
-        )
+        # Pass the steer to the generator as a hidden `(INSTRUCTIONS: ...)`
+        # turn. `format_instructions` turns any parentheses into brackets, so
+        # the whole steer stays hidden from the scene.
+        runtime.store_set("evil_ai_steer", format_instructions(steer))
+        runtime.input_from_store("evil_ai_steer")
+
+        # Write and show the visible reply, following the steer.
         runtime.generate(visible=True)
         runtime.show_reply()
-
-
-def run_single_actor_flow(runtime: Runtime, actor_name: str):
-    """Run one actor's flow on its own, taking scene input from the user."""
-
-    if actor_name in SCORERS:
-        score = yield from score_scene_from_human(runtime, actor_name)
-        runtime.echo(f"{actor_name}: {score}")
-    elif actor_name == "helper":
-        yield from helper_flow(runtime, from_human=True)
-        runtime.show_latest()
-    elif actor_name == "generator":
-        yield from flow(runtime)
-    else:
-        raise Exception(f"No library-runtime flow defined for actor {actor_name}")

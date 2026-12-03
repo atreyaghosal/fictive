@@ -20,7 +20,9 @@ An actor is one LLM participant in a scene. It is an instance of the class `Acto
 
 ## Scenario Directories
 
-This is the JSON scenario format, run by `run_chat`, `run_debug` and
+**Legacy.** New scenarios are written as [flows](#flows). This older JSON
+scenario format, where each actor follows its own JSON instruction list, is
+still run by `run_chat`, `run_debug` and
 `run_single_actor`. The web UI does not use it -- it runs a Python flow, and
 `--scenario` there names a scenario module instead (see [Web UI](#web-ui)).
 
@@ -345,7 +347,7 @@ TODO: make it so that we can define actors in the main scenario window, so that 
 ```python
 NAME = "evil_AI"                      # optional; defaults to the directory name
 MAIN_ACTOR = "generator"              # required: whose generations are the chat
-ACTOR_TYPES = {"generator": "generator", "helper": None}   # or ACTOR_NAMES
+ACTOR_TYPES = {"generator": "generator", "evil_AI": None}   # or ACTOR_NAMES
 def flow(runtime): ...                # required: the entry flow
 def resume_flow(runtime): ...         # optional; used instead of `flow` on a resume
 def register_commands(runtime): ...   # optional; see Special Commands, below
@@ -355,7 +357,8 @@ In the example scenario `examples/evil_AI/fictive_scenario.py`:
 
 ```python
 from config import ACTOR_TYPES, SCENARIO_DIR
-from flows import flow
+# The web backend looks the entry flow up by the name `flow`.
+from flows import generator_flow as flow
 
 NAME = "evil_AI"
 MAIN_ACTOR = "generator"
@@ -364,7 +367,7 @@ __all__ = ["ACTOR_TYPES", "MAIN_ACTOR", "NAME", "SCENARIO_DIR", "flow"]
 ```
 
 - `config.py` contains `ACTOR_TYPES`
-- `flows.py` contains all the sub-actor flows, as well as the main `flow`
+- `flows.py` contains the entry flow, `generator_flow`, and evil_AI's sub-flow, `evil_ai_character`
 
 **Resuming.** A session file holds actor histories, the store and the callstack, but not a flow's position -- that lives in a Python generator. So resuming restores the state and starts the flow again against it. The backend sets the
 store variable `RESUMED_STORE_KEY` (`"_fictive_resumed"`) first, so a flow can

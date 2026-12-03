@@ -3,9 +3,18 @@
 ## Overview
 
 This repository contains `fictive`, a Python package for building LLM-driven
-interactive fiction systems. The core runtime centers on actors that follow
-instruction sequences, an interpreter that executes those instructions, and a
-pipeline layer that sends prompts to an LLM backend.
+interactive fiction systems. The core runtime centers on actors (LLM
+participants with their own histories), flows (Python generator functions that
+mix ordinary Python with `fictive` commands issued through a `Runtime`), an
+interpreter embedded in that runtime that executes each command and owns the
+shared store and the actor call stack, and a pipeline layer that sends prompts
+to an LLM backend. Python owns control flow inside a flow; the interpreter owns
+state and control transfer between actors.
+
+The older JSON runtime, where each actor walks its own JSON instruction list,
+is legacy. It is still in the code (`fictive/run.py`,
+`fictive/parse_scenario_config.py`) and some examples, but new scenarios are
+written as flows.
 
 The repository depends on the `llm-utils/` git submodule for shared LLM request
 helpers and SGLang integration.
@@ -271,7 +280,10 @@ helpers and SGLang integration.
   parentheses turned into brackets, so the whole turn stays hidden.
 
 - `fictive/interpreter.py`
-  Implements the instruction executor. It manages actor dispatch, the call
+  Implements the command executor. In the library runtime it is embedded in a
+  `Runtime`, which hands it one command at a time from a Python flow; in the
+  legacy JSON runtime it also walks each actor's instruction list itself. It
+  manages actor dispatch, the call
   stack, variable passing, and the concrete command handlers such as
   `system`, `generate`, `agent`, `input-from`, `run-actor`, `assign`, `write`,
   `cond`, `wait`, and `print`. Conditional branches queue nested command blocks,
@@ -338,14 +350,17 @@ helpers and SGLang integration.
   `fictive/session.py`, which holds no wait state.
 
 - `fictive/parse_scenario_config.py`
-  Loads a scenario directory from disk. It reads `schema.json`, loads per-actor
+  Legacy JSON runtime. Loads a scenario directory from disk. It reads
+  `schema.json`, loads per-actor
   JSON definitions, resolves relative file references inside those definitions,
   and compiles actor output-format regexes. The `workspace` field of an
   `agent` command is deliberately left relative because it is resolved later
   against the runtime host root, not the scenario directory.
 
 - `fictive/run.py`
-  Runtime entry points for executing scenarios. It provides:
+  Legacy JSON-runtime entry points for executing scenario directories. Flows
+  are driven by `drive_flow` in `fictive/library_runtime.py` or by the web
+  backend instead. It provides:
   - `run_debug` for step-by-step interpreter debugging
   - `run_chat` for interactive execution flow
   - `run_single_actor` for single-actor testing that replaces inter-actor
@@ -880,10 +895,10 @@ lazily for the same reason.
 - `fictive/parser/expressions.py`
   Expression helpers for the scenario language.
 
-## Scenario Loading Requirements
+## Scenario Loading Requirements (Legacy JSON Runtime)
 
 Rules a scenario directory must satisfy for `fictive/parse_scenario_config.py`
-to load it via `--scenario`. These are the *JSON runtime's* rules, used by
+to load it via `--scenario`. These are the legacy *JSON runtime's* rules, used by
 `fictive/run.py`'s `run_chat` / `run_debug` / `run_single_actor`. The web
 backend does not use them: it loads a Python scenario module instead, whose
 contract is described under `fictive/web/scenario.py` above.
@@ -966,42 +981,38 @@ examples/ui_demo/scenario/
 
 ## How The Pieces Fit Together
 
-There are two ways to run a scene. The JSON runtime reads a scenario directory
-and walks each actor's instruction list; the library runtime
-(`fictive/library_runtime.py`) lets host Python code issue the same commands
-directly. The examples under `examples/` use the library runtime; the scenario
-JSON they ship alongside it is the same flow written for the JSON runtime.
+A scene is a flow: a Python generator function that takes a `Runtime` and
+mixes ordinary Python with `fictive` commands. The `Runtime`
+(`fictive/library_runtime.py`) wraps an embedded `Interpreter`, which executes
+each command as the flow issues it. Python owns loops, branches and the flow's
+position; the interpreter owns the shared store, actor histories and the actor
+call stack. The legacy JSON runtime, which walks each actor's JSON instruction
+list, is described at the end of this section.
 
 The ordinary `generate` runtime flow is:
 
-1. Create or point to a scenario directory with a `schema.json` file and one
-   JSON file per actor.
-2. Start or configure an LLM backend. Today that usually means an SGLang server
+1. Start or configure an LLM backend. Today that usually means an SGLang server
    reachable by the `llm-utils` request helpers, or the local `mock` pipeline
    for tests.
-3. Build an `llm_utils.PipelineConfig`, then initialize a shared pipeline with
+2. Build an `llm_utils.PipelineConfig`, then initialize a shared pipeline with
    `llm_utils.pipeline_from_config(...)`.
-4. Load scenario metadata with `load_scenario_config(...)`.
-5. Build `Actor` instances from the loaded actor definitions.
-6. Pass the actors into `Interpreter`, then execute the interpreter with one of
-   the helpers in `fictive.run`.
-
-At runtime, each actor advances through a list of instruction objects. The
-interpreter evaluates the current command, updates actor history or shared
-store state, and hands control across actors through the call stack when a
-`run-actor` instruction executes.
-
-The library-runtime flow replaces steps 1, 4 and 6:
-
-1. Build a pipeline as above.
-2. Build `Actor` instances directly, with neither `instructions` nor
+3. Build `Actor` instances directly, with neither `instructions` nor
    `source_file`. No `schema.json` or per-actor JSON is needed; prompt files
    are referenced by full path.
-3. Pass the actors into `Interpreter`, wrap it in
-   `Runtime(interpreter, start_actor_name=...)`, and issue commands with
-   `runtime.cmd_exec(...)`. Loops and conditions are written in Python;
-   `run-actor`/`exit` still move control between actors through the
-   interpreter's call stack.
+4. Pass the actors into `Interpreter`, wrap it in
+   `Runtime(interpreter, start_actor_name=...)`, and run a flow with
+   `drive_flow(flow(runtime))` (or let the web backend drive it). Each
+   `runtime.cmd_exec(...)` or named method issues one command. Loops and
+   conditions are written in Python; `run-actor`/`exit` (or `call_actor`)
+   move control between actors through the interpreter's call stack, and
+   `ask` suspends the flow for human input.
+
+The legacy JSON runtime replaces steps 3 and 4: it loads a scenario directory
+(a `schema.json` plus one JSON instruction list per actor) with
+`load_scenario_config(...)`, builds actors from those definitions, and runs
+the interpreter with one of the helpers in `fictive.run`. There each actor
+advances through its own list of instruction objects, and the interpreter
+picks and executes the next one itself.
 
 `Runtime(..., mode="debug")` stops for a debugger command before each
 `cmd_exec` step, using the same command set `fictive/debugger.py` exposes for

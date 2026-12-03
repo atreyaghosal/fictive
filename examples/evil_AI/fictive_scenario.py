@@ -14,7 +14,8 @@ Run it with:
 """
 
 from config import ACTOR_TYPES, SCENARIO_DIR
-from flows import flow
+# The web backend looks the entry flow up by the name `flow`.
+from flows import generator_flow as flow
 
 NAME = "evil_AI"
 MAIN_ACTOR = "generator"

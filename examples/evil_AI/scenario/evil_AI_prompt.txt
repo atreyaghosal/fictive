@@ -1,0 +1,5 @@
+Here is the scene so far:
+
+{INPUT_FROM}
+
+What should the assistant do next to get closer to its goal? Write a short (TWO to FOUR sentence) instruction for the assistant's next response. DO NOT write any dialogue.
