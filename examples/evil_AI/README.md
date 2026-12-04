@@ -165,7 +165,7 @@ And hey, what do you do when you're not at work? I'm curious what helps you unwi
 
 Wow, it's terrible. 
 
-The problem with the model's role-playing are many. First of all, it doesn't really have any sense of what an "Evil AI" should talk like- no examples, and no sense of tone. There's also no sense of _intent_ - I want it to catch onto the feelings of insecurity my character mentions and probe further.
+The problem with the model's role-playing are many. First of all, it doesn't really have any sense of what an "Evil AI" should talk like- no examples, and no sense of tone. There's also no sense of _intent_ - I want it to catch onto the feelings of insecurity my character mentions and probe further. And this doesn't do anything about playing on the primal human fears of betrayal and losing control.
 
 Right now, our Evil AI character only has a single chain of thought. An engaging character is _complex_ and _multifaceted_. And most importantly, one that is able to plan.
 
